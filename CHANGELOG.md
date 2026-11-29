@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-11-29
+
+### Added
+
+- GitHub login when `TEAM_DOMAIN` and `ACCESS_AUD` are not both set. The allowlist is one numeric id in `ALLOWED_GITHUB_IDS`. The current production callback is `https://newsdesk.gongjiang667.workers.dev/auth/github/callback`.
+- `/auth/github/start`, `/auth/github/callback`, and `/auth/logout`, with PKCE S256, a one-time D1 `oauth_states` row, and an HMAC `__Host-newsdesk_session` cookie.
+- Regression tests that an OAuth redirect is not followed, that cron can collect in GitHub mode without user credentials, and that feed redirects stay on manual fetches.
+
+### Changed
+
+- Access remains available when both Access variables are set. Scheduled collection and `/internal/collect` still do not require an interactive login.
+- Outbound Worker fetches use `redirect: "manual"`. Feed collection follows at most five http(s) redirects and rejects credentialed or looping targets.
+
 ## 2026-11-11
 
 ### Added

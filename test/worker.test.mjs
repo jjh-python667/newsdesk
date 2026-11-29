@@ -81,20 +81,35 @@ test('worker routes', async (t) => {
     globalThis.fetch = realFetch;
   });
   const feeds = new Map();
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init = {}) => {
+    assert.equal(init.redirect, 'manual');
     const href = String(url);
     if (href === 'https://team.cloudflareaccess.com/cdn-cgi/access/certs') {
       return Response.json({ keys: [{ kid, kty: 'RSA', alg: 'RS256', n: jwk.n, e: jwk.e }] });
     }
     const handler = feeds.get(href);
-    if (handler) return handler();
+    if (handler) return handler(init);
     throw new Error('unexpected fetch ' + href);
   };
 
-  await t.test('refuses requests when Access is not configured', async () => {
-    const response = await worker.fetch(new Request('https://newsdesk.example/'), {}, {});
-    assert.equal(response.status, 403);
-    assert.match(await response.text(), /server not configured/);
+  await t.test('shows the GitHub login page when Access is not configured', async () => {
+    const page = await worker.fetch(new Request('https://newsdesk.example/'), {}, {});
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-type'), /text\/html/);
+    const html = await page.text();
+    assert.match(html, /用 GitHub 登录/);
+    assert.match(html, /action="\/auth\/github\/start"/);
+    assert.equal(html.includes('立即采集'), false);
+
+    const api = await worker.fetch(new Request('https://newsdesk.example/api/articles'), {}, {});
+    assert.equal(api.status, 401);
+    assert.deepEqual(await api.json(), { error: 'unauthenticated' });
+
+    const onlyTeam = await worker.fetch(new Request('https://newsdesk.example/'), { TEAM_DOMAIN: 'team.example' }, {});
+    assert.match(await onlyTeam.text(), /用 GitHub 登录/);
+    const explicitAccess = await worker.fetch(new Request('https://newsdesk.example/'), { AUTH_MODE: 'access' }, {});
+    assert.equal(explicitAccess.status, 403);
+    assert.match(await explicitAccess.text(), /server not configured/);
   });
 
   await t.test('serves the page and identity after a valid Access token', async () => {
@@ -353,6 +368,7 @@ test('worker routes', async (t) => {
       INTERNAL_KEY: 'fanout-secret',
       SELF: {
         async fetch(url, init) {
+          assert.equal(init.redirect, 'manual');
           seen.push({ url: String(url), key: init.headers['x-internal-key'], method: init.method });
           return Response.json({ id: 7, ok: true, inserted: 3 });
         },
@@ -387,5 +403,104 @@ test('worker routes', async (t) => {
     }
     assert.equal(JSON.parse(lines.at(-1)).ok, 0);
     assert.equal(seen.length, 0);
+  });
+
+  await t.test('cron in GitHub mode collects without credentials and follows a feed redirect manually', async () => {
+    const seen = [];
+    feeds.set('https://source.example/cron-start', () => {
+      seen.push('https://source.example/cron-start');
+      return new Response(null, { status: 302, headers: { location: '/cron-feed' } });
+    });
+    feeds.set('https://source.example/cron-feed', () => {
+      seen.push('https://source.example/cron-feed');
+      return new Response('<rss><channel><item><title>Scheduled article</title><link>https://example.com/cron</link></item></channel></rss>');
+    });
+    const db = memoryDb({
+      async first(call) {
+        if (call.sql.includes('SELECT * FROM sources')) return { id: 1, name: 'Mock', url: 'https://source.example/cron-start', region: 'intl', category: 'ai' };
+        return { n: 1 };
+      },
+      async all() { return [{ id: 1 }]; },
+      async run(call) { assert.ok(call.args.includes('https://source.example/cron-feed')); },
+    });
+    const log = [];
+    const original = console.log;
+    console.log = (line) => log.push(JSON.parse(line));
+    try {
+      await worker.scheduled({ cron: '*/30 * * * *' }, { AUTH_MODE: 'github', DB: db }, {});
+    } finally {
+      console.log = original;
+    }
+    assert.deepEqual(seen, ['https://source.example/cron-start', 'https://source.example/cron-feed']);
+    assert.equal(log[0].ok, 1);
+    assert.equal(log[0].inserted, 1);
+    assert.equal(seen.some((url) => url.includes('github.com')), false);
+  });
+
+  await t.test('feed redirects reject credentialed targets and loops without following them', async () => {
+    const seen = [];
+    feeds.set('https://source.example/credentialed', () => {
+      seen.push('https://source.example/credentialed');
+      return new Response(null, { status: 302, headers: { location: 'https://user:pass@evil.example/feed' } });
+    });
+    feeds.set('https://source.example/loop', () => {
+      seen.push('https://source.example/loop');
+      return new Response(null, { status: 302, headers: { location: 'https://source.example/loop' } });
+    });
+    const credentialed = memoryDb({
+      async first() {
+        return { id: 4, name: 'Bad', url: 'https://source.example/credentialed', region: 'intl', category: 'ai' };
+      },
+    });
+    const first = await worker.fetch(new Request('https://newsdesk.internal/internal/collect?id=4', {
+      method: 'POST',
+      headers: { 'x-internal-key': 'secret' },
+    }), { INTERNAL_KEY: 'secret', DB: credentialed }, {});
+    const firstBody = await first.json();
+    assert.equal(firstBody.ok, false);
+    assert.match(firstBody.error, /无效的订阅地址或跳转目标/);
+    assert.deepEqual(seen, ['https://source.example/credentialed']);
+
+    const loop = memoryDb({
+      async first() {
+        return { id: 5, name: 'Loop', url: 'https://source.example/loop', region: 'intl', category: 'ai' };
+      },
+    });
+    const second = await worker.fetch(new Request('https://newsdesk.internal/internal/collect?id=5', {
+      method: 'POST',
+      headers: { 'x-internal-key': 'secret' },
+    }), { INTERNAL_KEY: 'secret', DB: loop }, {});
+    const secondBody = await second.json();
+    assert.equal(secondBody.ok, false);
+    assert.match(secondBody.error, /循环跳转/);
+    assert.equal(seen.filter((url) => url === 'https://source.example/loop').length, 1);
+    assert.equal(seen.some((url) => url.includes('evil.example')), false);
+  });
+
+  await t.test('feed redirects stop after five hops', async () => {
+    const seen = [];
+    for (let i = 0; i <= 6; i++) {
+      const url = `https://source.example/hop/${i}`;
+      feeds.set(url, () => {
+        seen.push(url);
+        if (i === 6) {
+          return new Response('<rss><channel><item><title>Should not be stored</title><link>https://example.com/hop</link></item></channel></rss>');
+        }
+        return new Response(null, { status: 302, headers: { location: `https://source.example/hop/${i + 1}` } });
+      });
+    }
+    const db = memoryDb({
+      async first() {
+        return { id: 6, name: 'Hops', url: 'https://source.example/hop/0', region: 'intl', category: 'ai' };
+      },
+    });
+    const response = await worker.fetch(new Request('https://newsdesk.internal/internal/collect?id=6', {
+      method: 'POST',
+      headers: { 'x-internal-key': 'secret' },
+    }), { INTERNAL_KEY: 'secret', DB: db }, {});
+    const body = await response.json();
+    assert.equal(body.ok, false);
+    assert.match(body.error, /跳转次数过多/);
+    assert.deepEqual(seen, [0, 1, 2, 3, 4, 5].map((i) => `https://source.example/hop/${i}`));
   });
 });

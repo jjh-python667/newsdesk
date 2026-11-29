@@ -31,6 +31,8 @@ button:disabled{cursor:wait;opacity:.55}
 .nav{display:flex;gap:5px;margin-left:auto}
 .nav button{background:transparent;border:0;border-radius:30px;padding:9px 20px;color:var(--muted);font-size:13px}
 .nav button[aria-selected=true]{background:var(--ink);color:var(--paper)}
+.logout{border:1px solid var(--line);color:var(--ink);text-decoration:none;padding:10px 14px;font-size:12px;font-weight:600;white-space:nowrap}
+.logout:hover{border-color:var(--ink)}
 .collect{border:1px solid var(--ink);background:var(--accent);color:var(--on-accent);padding:10px 18px;border-radius:0;font-size:12px;font-weight:600;white-space:nowrap}
 .collect-arrow{display:inline-block;margin-left:12px;transition:transform .4s var(--ease)}
 .collect:not(:disabled):hover .collect-arrow{transform:rotate(90deg)}
@@ -148,6 +150,7 @@ a.t:hover{text-decoration:underline;text-decoration-thickness:1px;text-underline
 @media(max-width:650px){.brand-name small{display:none}.nav,.collect{flex-shrink:0}.nav button{white-space:nowrap}.metric{flex-direction:column;align-items:flex-start;gap:8px}.metric-number{min-width:0}.field{flex:1 0 calc((100% - 14px) / 3)}.search{flex:1 1 calc(100% - 85px)}.ops button,.ops .link{min-height:36px;display:inline-flex;align-items:center}}
 @media(max-width:380px){.wrap{width:calc(100% - 28px)}.masthead-inner{gap:7px}.brand-name small{display:none}.nav button{padding-inline:9px}.collect-arrow{display:none}.hero-title{font-size:20vw}.hero-aside{grid-template-columns:120px 1fr;gap:18px}.metric{gap:6px;padding-inline:8px}.metric-number{font-size:26px}.section-side{max-width:95px}}
 @media(prefers-color-scheme:dark){:root{--paper:#1b201b;--surface:#222821;--ink:#eff0e6;--muted:#a0a796;--line:#3d4539;--accent:#ddeb63;--soft:#30392b;--bad:#f1a494;--good:#a8c5a4}.signal-art .art-paper{fill:#30392b}.signal-art .art-line{stroke:#a0a796}.signal-art .art-ink{stroke:#eff0e6}.signal-art .art-disc{fill:#ddeb63}.card.lead{border-color:#ddeb63}.card.lead .t{color:var(--on-accent)}.card.lead .item-number{color:#525b36}.card.lead:before{background:var(--on-accent)}}
+@media(max-width:650px){.logout{padding:9px 10px;font-size:11px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before,*:after{animation:none!important;transition:none!important}.signal-art{transform:none!important}[data-motion-pending]{opacity:1!important;transform:none!important}}
 </style>
 </head>
@@ -164,6 +167,7 @@ a.t:hover{text-decoration:underline;text-decoration-thickness:1px;text-underline
       <button id="tabNews" role="tab" aria-controls="news" aria-selected="true">资讯</button>
       <button id="tabSrc" role="tab" aria-controls="sources" aria-selected="false" tabindex="-1">来源</button>
     </nav>
+    <a class="logout" id="logout" href="/auth/logout" hidden>退出登录</a>
     <button class="collect" id="collect"><span id="collectLabel">立即采集</span><span class="collect-arrow" aria-hidden="true">↗</span></button>
   </div>
 </header>
@@ -256,8 +260,8 @@ const JUNK=/^\s*(点击)?(查看|阅读)(原文|全文|更多)\s*[>》»→]*\s*
 function cleanSum(s){if(!s)return'';s=String(s).replace(/\s*(点击)?(查看|阅读)(原文|全文)\s*[>》»→]+\s*$/,'');return JUNK.test(s)?'':s}
 function toast(m,ms=4000){const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(t._h);t._h=setTimeout(()=>t.hidden=true,ms)}
 async function api(path,opt={}){
-  const r=await fetch(path,{credentials:'same-origin',...opt,headers:{'content-type':'application/json','x-newsdesk':'1',...(opt.headers||{})}});
-  if(r.status===401||r.status===403||r.redirected){toast('登录已过期，请刷新页面重新登录',6000);throw new Error('auth')}
+  const r=await fetch(path,{credentials:'same-origin',...opt,redirect:'manual',headers:{'content-type':'application/json','x-newsdesk':'1',...(opt.headers||{})}});
+  if(r.status===401||r.status===403||r.type==='opaqueredirect'||(r.status>=300&&r.status<400)){toast('登录已过期，请刷新页面重新登录',6000);throw new Error('auth')}
   if(!(r.headers.get('content-type')||'').includes('application/json'))throw new Error('服务器未返回有效数据，请稍后重试');
   const j=await r.json();if(!r.ok)throw new Error(j.error||'请求失败（'+r.status+'）');return j;
 }
@@ -464,11 +468,20 @@ const motion=(()=>{
   }
   return{get reduced(){return media.matches},reveal,clear,finishWithin,opening};
 })();
+async function showLogout(){
+  try{
+    const r=await fetch('/api/me',{credentials:'same-origin',redirect:'manual',headers:{accept:'application/json','x-newsdesk':'1'}});
+    if(!r.ok||r.type==='opaqueredirect'||(r.status>=300&&r.status<400))return;
+    const me=await r.json();
+    if(me&&me.provider==='github')$('#logout').hidden=false;
+  }catch{}
+}
 motion.opening();
 void load(true);
 void stats();
+void showLogout();
 addEventListener('pagehide',()=>{listController?.abort();sourceController?.abort();statsController?.abort();if(collectTimer)clearInterval(collectTimer);clearTimeout($('#toast')._h)});
-addEventListener('pageshow',e=>{if(e.persisted){$('#collect').disabled=false;$('#collectLabel').textContent='立即采集';$('#collect').removeAttribute('aria-label');void load(true);void stats()}});
+addEventListener('pageshow',e=>{if(e.persisted){$('#collect').disabled=false;$('#collectLabel').textContent='立即采集';$('#collect').removeAttribute('aria-label');void load(true);void stats();void showLogout()}});
 </script>
 </body>
 </html>

@@ -23,8 +23,17 @@
     }
   ],
   "vars": {
-    "TEAM_DOMAIN": "your-team.cloudflareaccess.com",
-    "ACCESS_AUD": "REPLACE_WITH_YOUR_ACCESS_AUD",
-    "ALLOWED_EMAILS": "you@example.com"
+    // Current production origin. The OAuth callback for this host is
+    // https://newsdesk.gongjiang667.workers.dev/auth/github/callback
+    // Another host must replace GITHUB_AUTH_ORIGIN and register that host's own callback.
+    // Leave TEAM_DOMAIN and ACCESS_AUD unset so GitHub login is the default.
+    "GITHUB_AUTH_ORIGIN": "https://newsdesk.gongjiang667.workers.dev",
+    "GITHUB_CLIENT_ID": "REPLACE_WITH_YOUR_GITHUB_OAUTH_CLIENT_ID",
+    // One numeric GitHub user id. The account jjh-python667 is 341245804.
+    "ALLOWED_GITHUB_IDS": "341245804"
+    // Optional Cloudflare Access. Set both of the next two to use Access instead of GitHub.
+    // "TEAM_DOMAIN": "your-team.cloudflareaccess.com",
+    // "ACCESS_AUD": "REPLACE_WITH_YOUR_ACCESS_AUD",
+    // "ALLOWED_EMAILS": "you@example.com"
   }
 }
