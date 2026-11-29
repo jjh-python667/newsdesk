@@ -31,6 +31,16 @@ test('the example config keeps placeholders and does not hold the internal secre
   assert.equal(config.includes('INTERNAL_KEY'), false);
 });
 
+test('docs name the current production GitHub callback and not the other workers host', () => {
+  const callback = 'https://newsdesk.gongjiang667.workers.dev/auth/github/callback';
+  for (const relativePath of ['HANDOFF.md', 'README.md', 'wrangler.example.jsonc', 'src/github-auth.js']) {
+    const text = read(relativePath);
+    assert.ok(text.includes(callback), relativePath);
+    assert.equal(text.includes('gongjiangcai'), false, relativePath);
+  }
+  assert.ok(read('wrangler.example.jsonc').includes('"ALLOWED_GITHUB_IDS": "341245804"'));
+});
+
 test('the check workflow runs tests and does not install or publish', () => {
   const workflow = read('.github/workflows/check.yml');
   assert.match(workflow, /node-version: "20"/);

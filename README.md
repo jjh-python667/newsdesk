@@ -1,14 +1,18 @@
 # 资讯台 · Newsdesk
 
-自己的 AI、科技与商业阅读台。一个 Cloudflare Worker 同时提供阅读页面、JSON API 和定时采集；文章、已读和收藏保存在 D1。页面只给通过 Cloudflare Access 的人打开。
+自己的 AI、科技与商业阅读台。一个 Cloudflare Worker 同时提供阅读页面、JSON API 和定时采集；文章、已读和收藏保存在 D1。没有同时配置 Cloudflare Access 时，页面只给 `ALLOWED_GITHUB_IDS` 里的一个 GitHub 数值 ID 打开。
 
-A personal reader for AI, technology, and business. One Cloudflare Worker serves the page, the JSON API, and the scheduled collector. Articles, read state, and stars are stored in D1. The page is limited to people who pass Cloudflare Access.
+A personal reader for AI, technology, and business. One Cloudflare Worker serves the page, the JSON API, and the scheduled collector. Articles, read state, and stars are stored in D1. When Cloudflare Access is not configured, the page is limited to one numeric GitHub id in `ALLOWED_GITHUB_IDS`.
 
 [项目介绍](https://jjh-python667.github.io/projects/newsdesk.html) · [作者的作品集](https://jjh-python667.github.io/) · [私人实例](https://newsdesk.gongjiang667.workers.dev/)
 
-私人实例没有公开注册。`newsdesk.gongjiang667.workers.dev` 也在 Cloudflare Access 后面，不是绕过 Access 的地址。经 Access 保护的入口，未登录请求会得到 302，并转到 Access 登录页；2026-11-11 18:2x（Asia/Shanghai）对已部署入口的测量就是这个 302。Worker 自己的 JWT 校验失败时，`src/worker.js` 第 393 行的 `deny()` 返回 HTTP 403，正文以「403 Forbidden — 仅限通过 Cloudflare Access 登录访问」开头。
+私人实例没有公开注册。这次改动还没有部署，现在打开 [newsdesk.gongjiang667.workers.dev](https://newsdesk.gongjiang667.workers.dev/) 仍是原来的线上版本。2026-11-11 18:2x（Asia/Shanghai）对当时入口的测量是未登录 302。
 
-The private instance has no public signup. `newsdesk.gongjiang667.workers.dev` is also behind Cloudflare Access; it is not an example of bypassing Access. Through an Access-protected entry, an unauthenticated request gets a 302 redirect to the Access login page. A measurement on 2026-11-11 at 18:2x Asia/Shanghai saw that 302 on the deployed entry. When the Worker's own JWT check fails, `deny()` at `src/worker.js:393` returns HTTP 403. The body starts with `403 Forbidden — 仅限通过 Cloudflare Access 登录访问`.
+本仓库在 `TEAM_DOMAIN` 和 `ACCESS_AUD` 同时有值时继续校验 Access，失败时返回 HTTP 403，正文以「403 Forbidden — 仅限通过 Cloudflare Access 登录访问」开头。两个变量没有同时设置时，默认改为 GitHub 登录。当前生产回调是 `https://newsdesk.gongjiang667.workers.dev/auth/github/callback`。`GITHUB_AUTH_ORIGIN` 一次只填一个 https 来源；换主机时要同时改这个变量和 OAuth App 的回调。回调域名只使用上面的 `gongjiang667` 主机。
+
+The private instance has no public signup. This change is not deployed, so [newsdesk.gongjiang667.workers.dev](https://newsdesk.gongjiang667.workers.dev/) is still the previous live version. A measurement on 2026-11-11 at 18:2x Asia/Shanghai saw an unauthenticated 302 on that entry.
+
+In this repository, Access stays in front when both `TEAM_DOMAIN` and `ACCESS_AUD` are set. A failed Access check returns HTTP 403 and the body starts with `403 Forbidden — 仅限通过 Cloudflare Access 登录访问`. When those two variables are not both set, GitHub login is the default. The current production callback is `https://newsdesk.gongjiang667.workers.dev/auth/github/callback`. `GITHUB_AUTH_ORIGIN` is one https origin at a time; a different host changes that variable and the OAuth app callback together.
 
 ## 它实际做什么
 
@@ -31,12 +35,15 @@ The private instance has no public signup. `newsdesk.gongjiang667.workers.dev` i
 
 ### API
 
-除 `/internal/collect` 外，这些路由都先校验 Access。`handleApi` 里除 `GET` 和 `HEAD` 以外的请求必须带 `x-newsdesk: 1`，否则返回 `403` 和 `{"error":"csrf check failed"}`。
+除 `/internal/collect` 外，这些路由都先经过登录检查。Access 两个变量同时有值时走 Access；否则走 GitHub。GitHub 模式下未登录的页面是登录页，`/api/` 返回 `401` 和 `{"error":"unauthenticated"}`。`handleApi` 里除 `GET` 和 `HEAD` 以外的请求必须带 `x-newsdesk: 1`，否则返回 `403` 和 `{"error":"csrf check failed"}`。
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
-| GET | `/`、`/index.html` | 返回阅读页 |
-| GET | `/api/me` | 返回令牌里的邮箱 |
+| GET | `/`、`/index.html` | 已登录时返回阅读页；GitHub 模式未登录时返回登录页 |
+| GET | `/auth/github/start` | 开始 GitHub 登录 |
+| GET | `/auth/github/callback` | GitHub OAuth 回调 |
+| GET、POST | `/auth/logout` | 清除 GitHub 会话 Cookie 并回到首页 |
+| GET | `/api/me` | Access 返回邮箱；GitHub 返回 `{ "provider": "github", "id": "<数值 ID>" }` |
 | GET | `/api/articles` | 分页列表 |
 | POST | `/api/articles/:id/read` | 设置已读，正文 `{"value":true}` 或 `false` |
 | POST | `/api/articles/:id/star` | 设置收藏 |
@@ -65,7 +72,7 @@ The private instance has no public signup. `newsdesk.gongjiang667.workers.dev` i
 - 每条来源每轮最多 30 篇，正文最多读 5 MiB。
 - 单次请求超时 25 秒。超时、网络错误、HTTP 429 和 5xx 最多再试 2 次，所以一条来源最多 3 次。一条来源的总预算是 70 秒。
 - 最多同时处理 5 条来源。配置了 `SELF` 和 `INTERNAL_KEY` 时，每条来源通过服务绑定分到单独的调用；否则在同一次调用里采集。
-- 用浏览器样式的 User-Agent 请求来源，不是一个单独的 `newsdesk` 标识。
+- 用浏览器样式的 User-Agent 请求来源，不是一个单独的 `newsdesk` 标识。所有出站 `fetch` 使用 `redirect: "manual"`。订阅源最多跟随 5 次 301、302、303、307 或 308，目标必须是没有用户名和密码的 `http` 或 `https` 地址。GitHub 和 Access 的请求遇到跳转就停止。
 - 去掉一组跟踪参数、`www.`、哈希，并把链接规范成 `https`。数据库同时保存原始链接和这个规范链接。
 - 用规范链接和规范化标题去重。规范化后短于 8 个字符的标题改为按链接去重，避免短标题被误并。同一规范化标题在不同来源之间也不会重复入库。
 - 把没有时区、形如 `2026-11-09 08:00:00` 的时间，国内来源按 `+08:00`、其他来源按 UTC 解释。超过当前时间 1 小时的发布时间改记为采集时间。
@@ -75,9 +82,11 @@ The private instance has no public signup. `newsdesk.gongjiang667.workers.dev` i
 
 ### 登录
 
-Access 校验使用 RS256。它检查密钥 id、签名、`aud`、`iss`、过期时间（允许 30 秒偏差）和 `nbf`（允许提前 60 秒）。`ALLOWED_EMAILS` 有值时，邮箱必须精确命中逗号分隔名单，比较时忽略大小写。这个变量为空时，Worker 不再额外检查邮箱；Access 应用本身仍可以限制谁能登录。
+`TEAM_DOMAIN` 和 `ACCESS_AUD` 同时有值时使用 Cloudflare Access，除非 `AUTH_MODE` 明确写成 `github`。Access 校验使用 RS256。它检查密钥 id、签名、`aud`、`iss`、过期时间（允许 30 秒偏差）和 `nbf`（允许提前 60 秒）。`ALLOWED_EMAILS` 有值时，邮箱必须精确命中逗号分隔名单，比较时忽略大小写。这个变量为空时，Worker 不再额外检查邮箱；Access 应用本身仍可以限制谁能登录。
 
-`/internal/collect` 不走 Access。它只接受 `POST`，并且 `x-internal-key` 必须与非空的 `INTERNAL_KEY` 一致。密钥缺失或为空时直接拒绝。密钥已设置时，比较方式和原来相同。
+两个 Access 变量没有同时设置时，默认是 GitHub 登录。`AUTH_MODE=access` 可以强制回到 Access。GitHub 模式只接受 `ALLOWED_GITHUB_IDS` 里的一个数值 ID，当前账号 `jjh-python667` 对应 `341245804`。流程使用 PKCE S256、D1 里一次性的 `oauth_states`，以及大约 30 天的 HMAC Cookie `__Host-newsdesk_session`。每次请求都重新检查这个 ID。访问 GitHub 的 `fetch` 使用 `redirect: "manual"`，返回 3xx 时不跟随。当前生产回调是 `https://newsdesk.gongjiang667.workers.dev/auth/github/callback`。
+
+`/internal/collect` 和定时任务不走 Access，也不走 GitHub 登录。`/internal/collect` 只接受 `POST`，并且 `x-internal-key` 必须与非空的 `INTERNAL_KEY` 一致。密钥缺失或为空时直接拒绝。密钥已设置时，比较方式和原来相同。定时采集不需要浏览器里的用户 Cookie。
 
 ## 它不做什么
 
@@ -161,7 +170,9 @@ npm test
 
 ## 目录
 
-- `src/worker.js`：采集、解析、Access 校验和 API。
+- `src/worker.js`：采集、解析、登录检查和 API。
+- `src/github-auth.js`：GitHub 登录、退出和会话 Cookie。
+- `migrations/0001_oauth_states.sql`：给已有数据库补一次性登录状态表。
 - `src/ui.html`、`src/ui.js`：页面源文件和生成模块。
 - `scripts/build-ui.cjs`：生成 `src/ui.js`，并用 `--check` 核对。
 - `schema.sql`：建表，含全文索引和来源诊断列。语句使用 `IF NOT EXISTS`，不删除已有数据。
@@ -180,7 +191,7 @@ npm test
 
 ## 仓库里的测量记录
 
-- `npm run check` 报告 `src/ui.html` 为 44,441 字节，gzip 后 14,461 字节。这是文件体积，不是一次线上传输测量。
+- `npm run check` 报告 `src/ui.html` 为 45,220 字节，gzip 后 14,659 字节。这是文件体积，不是一次线上传输测量。
 - `review/functional-results.json` 有 24 条记录，每条都是 `"passed": true`。那次用的是本地模拟接口。
 - `review/performance-results.json` 是一次本地样本，不是生产环境成绩。数值以该文件为准。
 - 作者在 2026-11-09 的部署记录里写过：25 个来源中 24 个成功，36氪返回人机验证页，旧文章保留。
@@ -207,7 +218,7 @@ The collector parses RSS 2.0, RSS 1.0, and Atom, keeps at most 30 items and 5 Mi
 
 The example cron is every 30 minutes. The live account config is not in this repo.
 
-Access verification is RS256 and checks audience, issuer, expiry with 30 seconds of skew, and `nbf` with 60 seconds of skew. `ALLOWED_EMAILS` is an optional exact list. An empty list does not add another email check inside the Worker. `/internal/collect` bypasses Access and requires a non-empty `INTERNAL_KEY`.
+Access remains the gate when both `TEAM_DOMAIN` and `ACCESS_AUD` are set. It uses RS256 and checks audience, issuer, expiry with 30 seconds of skew, and `nbf` with 60 seconds of skew. `ALLOWED_EMAILS` is an optional exact list. When those Access variables are not both set, GitHub login is the default and allows one numeric id from `ALLOWED_GITHUB_IDS`. The current production callback is `https://newsdesk.gongjiang667.workers.dev/auth/github/callback`. Outbound fetches use `redirect: "manual"`. Feed redirects are limited to five http(s) hops without userinfo. OAuth redirects are not followed. `/internal/collect` and the cron trigger bypass both login methods. The internal route requires a non-empty `INTERNAL_KEY`. Cron collection does not need a browser session.
 
 ### Run and test
 
@@ -238,7 +249,7 @@ After editing `src/ui.html`, run `npm run build` and then `npm test`.
 
 Follow `HANDOFF.md` on your own Cloudflare account. Keep `wrangler.jsonc`, `.dev.vars`, and secrets out of Git. The included workflow runs `npm test` only.
 
-The screenshots in this file are the local preview described above. `npm run check` reports `src/ui.html` as 44,441 bytes, 14,461 bytes gzipped. `review/functional-results.json` records 24 local checks, all marked passed.
+The screenshots in this file are the local preview described above. `npm run check` reports `src/ui.html` as 45,220 bytes, 14,659 bytes gzipped. `review/functional-results.json` records 24 local checks, all marked passed.
 
 ### Attribution
 
